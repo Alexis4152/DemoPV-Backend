@@ -118,10 +118,36 @@ public class MaintenanceWindowService {
     }
 
     /**
+     * Termina YA una ventana en curso (el mantenimiento acabó antes de lo previsto): su hora
+     * de fin pasa a ser este momento, así que el sistema se desbloquea para todos en cuanto
+     * se invalida la caché. La ventana queda en el historial con su hora real de cierre.
+     *
+     * @throws IllegalArgumentException si la ventana no existe, todavía no empieza (esa se
+     *         cancela) o ya terminó
+     */
+    @Transactional
+    public MaintenanceWindowView finishNow(Long id, User actor) {
+        requireSuperAdmin(actor);
+        MaintenanceWindow w = maintenanceWindowRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Ventana no encontrada: " + id));
+        LocalDateTime now = LocalDateTime.now();
+        if (w.getStartAt().isAfter(now)) {
+            throw new IllegalArgumentException("Esta ventana todavía no empieza; cancélala en lugar de terminarla");
+        }
+        if (!w.getEndAt().isAfter(now)) {
+            throw new IllegalArgumentException("Esta ventana ya terminó");
+        }
+        w.setEndAt(now);
+        w.setUpdatedBy(actor);
+        MaintenanceWindow saved = maintenanceWindowRepository.save(w);
+        invalidateCache();
+        return toView(saved);
+    }
+
+    /**
      * Cancela una ventana que TODAVÍA NO EMPIEZA (para corregir una programada por error).
-     * Una vez en curso ya no se puede cancelar desde aquí, solo prolongar — si de verdad
-     * terminó antes de lo previsto, lo más simple es prolongarla lo mínimo y dejar que
-     * cierre sola.
+     * Una vez en curso ya no se puede cancelar (se borraría del historial): se termina con
+     * {@link #finishNow}.
      *
      * @throws IllegalArgumentException si la ventana no existe o ya empezó
      */
