@@ -52,6 +52,30 @@ public interface SaleRepository extends JpaRepository<Sale, Long> {
                        @Param("refunded") Boolean refunded,
                        Pageable pageable);
 
+    /**
+     * Totales de {@link #search} (mismos filtros, sin cliente) sobre TODAS las ventas que
+     * coinciden, no solo una página: una fila {@code [número de ventas, total de las
+     * completadas, devuelto de esas completadas]}. Para los indicadores del reporte de Ventas
+     * (ver ReportCatalogService#ventas).
+     */
+    @Query("SELECT COUNT(s), " +
+           "  COALESCE(SUM(CASE WHEN s.status = com.boutique.pos.model.SaleStatus.COMPLETED THEN s.total END), 0), " +
+           "  COALESCE(SUM(CASE WHEN s.status = com.boutique.pos.model.SaleStatus.COMPLETED AND s.refundedAt IS NOT NULL " +
+           "                    THEN COALESCE(s.refundAmount, s.total) END), 0) " +
+           "FROM Sale s WHERE " +
+           "(:tiendaId IS NULL OR s.tienda.id = :tiendaId) " +
+           "AND s.createdAt BETWEEN :from AND :to " +
+           "AND (:paymentMethod IS NULL OR s.paymentMethod = :paymentMethod) " +
+           "AND (:status IS NULL OR s.status = :status) " +
+           "AND (:refunded IS NULL OR (:refunded = true AND s.refundedAt IS NOT NULL) " +
+           "     OR (:refunded = false AND s.refundedAt IS NULL))")
+    List<Object[]> searchTotals(@Param("tiendaId") Long tiendaId,
+                                @Param("from") LocalDateTime from,
+                                @Param("to") LocalDateTime to,
+                                @Param("paymentMethod") PaymentMethod paymentMethod,
+                                @Param("status") SaleStatus status,
+                                @Param("refunded") Boolean refunded);
+
     /** Ventas canceladas de un corte (para mostrarlas en el turno, ver CashCutService#cancelledSales). */
     List<Sale> findByCashCutIdAndStatusOrderByCancelledAtAsc(Long cashCutId, SaleStatus status);
 

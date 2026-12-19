@@ -77,6 +77,16 @@ public interface CashCutRepository extends JpaRepository<CashCut, Long> {
                           @Param("arqueoStatus") com.boutique.pos.model.HandoverStatus arqueoStatus,
                           Pageable pageable);
 
+    /** Suma de ventas de los cortes abiertos en el periodo con ese estado (todos, no una página); para el reporte de Cortes de caja. */
+    @Query("SELECT COALESCE(SUM(c.totalSales), 0) FROM CashCut c WHERE " +
+           "(:tiendaId IS NULL OR c.tienda.id = :tiendaId) " +
+           "AND c.openedAt BETWEEN :from AND :to " +
+           "AND (:status IS NULL OR c.status = :status)")
+    java.math.BigDecimal sumTotalSales(@Param("tiendaId") Long tiendaId,
+                                       @Param("from") LocalDateTime from,
+                                       @Param("to") LocalDateTime to,
+                                       @Param("status") CashCutStatus status);
+
     @Query("SELECT COUNT(c) FROM CashCut c WHERE (:tiendaId IS NULL OR c.tienda.id = :tiendaId) " +
            "AND c.arqueoStatus = com.boutique.pos.model.HandoverStatus.DIFFERENCE")
     long countUnresolvedArqueos(@Param("tiendaId") Long tiendaId);

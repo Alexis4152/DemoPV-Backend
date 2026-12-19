@@ -72,6 +72,16 @@ public interface ApartadoRepository extends JpaRepository<Apartado, Long> {
                            @Param("q") String q,
                            Pageable pageable);
 
+    /** Valor total de los apartados del periodo con ese estado (todos, no una página); para el reporte de Apartados. */
+    @Query("SELECT COALESCE(SUM(a.total), 0) FROM Apartado a WHERE " +
+           "(:tiendaId IS NULL OR a.tienda.id = :tiendaId) " +
+           "AND (:status IS NULL OR a.status = :status) " +
+           "AND a.requestedAt BETWEEN :from AND :to")
+    java.math.BigDecimal sumTotal(@Param("tiendaId") Long tiendaId,
+                                  @Param("status") ApartadoStatus status,
+                                  @Param("from") LocalDateTime from,
+                                  @Param("to") LocalDateTime to);
+
     /**
      * Cuenta los apartados {@code PENDING} de una tienda — alimenta el badge del sidebar
      * ("N apartados nuevos"). {@code tiendaId} nulo = todas las tiendas (SUPER_ADMIN).

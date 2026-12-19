@@ -54,12 +54,12 @@ import java.util.Map;
  * servicio es el que alimenta la pantalla de "Reportes" completa; ambos conviven porque
  * resuelven necesidades distintas.</p>
  *
- * <p>Las cifras de "indicadores" (metrics) se calculan sobre las filas efectivamente
- * traídas (hasta {@link #SCREEN_ROWS} en pantalla, {@link #EXPORT_ROWS} al exportar), nunca
- * sobre la tabla completa sin límite — si el periodo tiene más filas de las traídas, el
- * reporte queda marcado {@code truncated} y se agrega una nota aclarando que hay que
- * exportar para ver el total real, en vez de mostrar una cifra que parece completa sin
- * serlo.</p>
+ * <p>Los reportes de registros (ventas, apartados, movimientos de inventario y cortes de
+ * caja) se paginan en pantalla ({@link Filters#page()}/{@link Filters#size()}) y sus
+ * indicadores se calculan en SQL sobre TODO el periodo con los filtros, no sobre la página.
+ * Al exportar se traen hasta {@link #EXPORT_ROWS}; si el periodo tiene más, el archivo queda
+ * marcado {@code truncated} con una nota. Los demás reportes (agregados) traen hasta
+ * {@link #SCREEN_ROWS} filas.</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -67,6 +67,8 @@ public class ReportCatalogService {
 
     private static final int SCREEN_ROWS = 300;
     private static final int EXPORT_ROWS = 5000;
+    private static final int DEFAULT_PAGE_SIZE = 50;
+    private static final int MAX_PAGE_SIZE = 100;
     private static final String CURRENCY = "MXN";
     private static final DateTimeFormatter DATETIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
     // Tan amplio que en la práctica cubre "siempre", para los reportes "snapshot" (situación
@@ -133,10 +135,15 @@ public class ReportCatalogService {
                 .orElseThrow(() -> new IllegalArgumentException("Reporte no encontrado: " + type));
     }
 
-    /** Contexto resuelto de una consulta: tienda del actor, rango de fechas normalizado y
-     *  cuántas filas traer (pantalla vs. exportación). */
+    /** Contexto resuelto de una consulta: tienda del actor, rango de fechas normalizado,
+     *  cuántas filas traer (pantalla vs. exportación) y qué página de la tabla en pantalla. */
     private record Ctx(Long tiendaId, LocalDate from, LocalDate to, LocalDateTime start, LocalDateTime end,
-                        int limit, boolean forExport) {
+                        int limit, boolean forExport, int page, int pageSize) {
+
+        /** Página a traer de un reporte de registros: la pedida en pantalla, o todo (hasta EXPORT_ROWS) al exportar. */
+        PageRequest pageable(Sort sort) {
+            return forExport ? PageRequest.of(0, limit, sort) : PageRequest.of(page, pageSize, sort);
+        }
     }
 
     public Report report(String type, Filters raw, boolean forExport, User actor) {
@@ -147,8 +154,10 @@ public class ReportCatalogService {
         if (to.isBefore(from)) {
             throw new IllegalArgumentException("La fecha final no puede ser anterior a la inicial");
         }
+        int page = raw.page() != null ? Math.max(0, raw.page()) : 0;
+        int pageSize = raw.size() != null ? Math.min(MAX_PAGE_SIZE, Math.max(1, raw.size())) : DEFAULT_PAGE_SIZE;
         Ctx c = new Ctx(tenantScope.scopeId(actor), from, to, from.atStartOfDay(), to.plusDays(1).atStartOfDay(),
-                forExport ? EXPORT_ROWS : SCREEN_ROWS, forExport);
+                forExport ? EXPORT_ROWS : SCREEN_ROWS, forExport, page, pageSize);
         Report r = switch (type) {
             case "ventas" -> ventas(c, raw);
             case "top-productos" -> topProductos(c);
@@ -170,7 +179,8 @@ public class ReportCatalogService {
 
     private Report withMeta(Report r, ReportInfo meta) {
         return new Report(r.type(), meta.title(), r.basis(), r.from(), r.to(), CURRENCY, Instant.now(),
-                r.metrics(), r.charts(), r.columns(), r.rows(), r.totalRows(), r.truncated(), r.notes());
+                r.metrics(), r.charts(), r.columns(), r.rows(), r.totalRows(), r.truncated(), r.notes(),
+                r.page(), r.pageSize());
     }
 
     // ── Ventas ────────────────────────────────────────────────────────────────────────────
@@ -183,7 +193,7 @@ public class ReportCatalogService {
         Boolean refunded = refundedFilter ? Boolean.TRUE : status == SaleStatus.COMPLETED ? Boolean.FALSE : null;
         PaymentMethod method = enumOrNull(f.method(), PaymentMethod.class);
         Page<Sale> page = saleRepository.search(c.tiendaId(), c.start(), c.end(), null, method, status, refunded,
-                PageRequest.of(0, c.limit(), Sort.by(Sort.Direction.DESC, "createdAt")));
+                c.pageable(Sort.by(Sort.Direction.DESC, "createdAt")));
 
         List<Column> columns = List.of(
                 new Column("id", "Folio", "number"),
@@ -196,7 +206,6 @@ public class ReportCatalogService {
                 new Column("descuento", "Descuento", "money"),
                 new Column("total", "Total", "money"));
         List<Map<String, Object>> rows = new ArrayList<>();
-        BigDecimal totalSum = BigDecimal.ZERO;
         for (Sale s : page.getContent()) {
             rows.add(row(
                     "id", s.getFolio(),
@@ -208,12 +217,14 @@ public class ReportCatalogService {
                     "subtotal", s.getSubtotal(),
                     "descuento", s.getDiscount(),
                     "total", s.getTotal()));
-            totalSum = totalSum.add(s.getTotal());
         }
+        // Sobre TODAS las ventas del periodo con estos filtros, no solo la página.
+        Object[] t = saleRepository.searchTotals(c.tiendaId(), c.start(), c.end(), method, status, refunded).get(0);
+        BigDecimal net = toDecimal(t[1]).subtract(toDecimal(t[2]));
         List<Metric> metrics = List.of(
-                metric("count", "Ventas", page.getContent().size(), "count", null),
-                metric("total", "Total vendido", totalSum, "money", null));
-        return base(c, columns, rows, (int) page.getTotalElements(), metrics, List.of(dailyChart(c, "Ventas por día")));
+                metric("count", "Ventas", ((Number) t[0]).longValue(), "count", null),
+                metric("total", "Total vendido", net, "money", "Completadas, menos lo devuelto; sin canceladas."));
+        return paged(c, columns, rows, page, metrics, List.of(dailyChart(c, "Ventas por día")));
     }
 
     private Report topProductos(Ctx c) {
@@ -265,18 +276,19 @@ public class ReportCatalogService {
     private Report apartados(Ctx c, Filters f) {
         ApartadoStatus status = enumOrNull(f.status(), ApartadoStatus.class);
         Page<Apartado> page = apartadoRepository.search(c.tiendaId(), status, null, null, null, c.start(), c.end(), null,
-                PageRequest.of(0, c.limit(), Sort.by(Sort.Direction.DESC, "requestedAt")));
-        return apartadosReport(c, page);
+                c.pageable(Sort.by(Sort.Direction.DESC, "requestedAt")));
+        return apartadosReport(c, page, apartadoRepository.sumTotal(c.tiendaId(), status, c.start(), c.end()));
     }
 
     private Report apartadosPendientes(Ctx c) {
         // "snapshot": todos los PENDING ahora mismo, sin filtrar por fecha de solicitud.
         Page<Apartado> page = apartadoRepository.search(c.tiendaId(), ApartadoStatus.PENDING, null, null, null, MIN_DATE, MAX_DATE,
-                null, PageRequest.of(0, c.limit(), Sort.by(Sort.Direction.DESC, "requestedAt")));
-        return apartadosReport(c, page);
+                null, c.pageable(Sort.by(Sort.Direction.DESC, "requestedAt")));
+        return apartadosReport(c, page, apartadoRepository.sumTotal(c.tiendaId(), ApartadoStatus.PENDING, MIN_DATE, MAX_DATE));
     }
 
-    private Report apartadosReport(Ctx c, Page<Apartado> page) {
+    /** {@code totalSum}: valor de TODOS los apartados del reporte, no solo los de la página. */
+    private Report apartadosReport(Ctx c, Page<Apartado> page, BigDecimal totalSum) {
         List<Column> columns = List.of(
                 new Column("id", "Folio", "number"),
                 new Column("fecha", "Solicitado", "datetime"),
@@ -285,7 +297,6 @@ public class ReportCatalogService {
                 new Column("estado", "Estado", "text"),
                 new Column("total", "Total", "money"));
         List<Map<String, Object>> rows = new ArrayList<>();
-        BigDecimal totalSum = BigDecimal.ZERO;
         for (Apartado a : page.getContent()) {
             rows.add(row(
                     "id", a.getFolio(),
@@ -294,12 +305,11 @@ public class ReportCatalogService {
                     "telefono", blankToDash(a.getCustomerPhone()),
                     "estado", APARTADO_STATUS_LABEL.getOrDefault(a.getStatus(), ""),
                     "total", a.getTotal()));
-            totalSum = totalSum.add(a.getTotal() != null ? a.getTotal() : BigDecimal.ZERO);
         }
         List<Metric> metrics = List.of(
-                metric("count", "Apartados", page.getContent().size(), "count", null),
-                metric("total", "Valor total", totalSum, "money", "Valor de los apartados mostrados, cobrado o no."));
-        return base(c, columns, rows, (int) page.getTotalElements(), metrics, List.of());
+                metric("count", "Apartados", page.getTotalElements(), "count", null),
+                metric("total", "Valor total", nz(totalSum), "money", "Valor de todos los apartados del reporte, cobrado o no."));
+        return paged(c, columns, rows, page, metrics, List.of());
     }
 
     // ── Inventario ────────────────────────────────────────────────────────────────────────
@@ -307,7 +317,7 @@ public class ReportCatalogService {
     private Report movimientosInventario(Ctx c, Filters f) {
         MovementType type = enumOrNull(f.movementType(), MovementType.class);
         Page<InventoryMovement> page = movementRepository.search(c.tiendaId(), c.start(), c.end(), type,
-                PageRequest.of(0, c.limit()));
+                c.pageable(Sort.unsorted()));
         List<Column> columns = List.of(
                 new Column("fecha", "Fecha", "datetime"),
                 new Column("producto", "Producto", "text"),
@@ -329,8 +339,8 @@ public class ReportCatalogService {
                     "usuario", m.getUser() != null ? m.getUser().getName() : "",
                     "motivo", blankToDash(m.getReason())));
         }
-        List<Metric> metrics = List.of(metric("count", "Movimientos", page.getContent().size(), "count", null));
-        return base(c, columns, rows, (int) page.getTotalElements(), metrics, List.of());
+        List<Metric> metrics = List.of(metric("count", "Movimientos", page.getTotalElements(), "count", null));
+        return paged(c, columns, rows, page, metrics, List.of());
     }
 
     private Report stockBajo(Ctx c) {
@@ -446,7 +456,7 @@ public class ReportCatalogService {
         Chart chart = new Chart("margin", "Rentabilidad por producto", "bar", "money", List.of("Margen"), points);
         List<String> notes = List.of("El costo usado es el costo ACTUAL del producto en el catálogo, no el que tenía al momento de cada venta.");
         return new Report("rentabilidad", null, "Fecha de venta", c.from(), c.to(), CURRENCY, null,
-                metrics, rows.isEmpty() ? List.of() : List.of(chart), columns, rows, rows.size(), false, notes);
+                metrics, rows.isEmpty() ? List.of() : List.of(chart), columns, rows, rows.size(), false, notes, 0, 0);
     }
 
     private Report comparativoAnual(Ctx c) {
@@ -486,7 +496,7 @@ public class ReportCatalogService {
         CashCutStatus status = enumOrNull(f.status(), CashCutStatus.class);
         // null, null: sin filtro de cajero ni de estado del arqueo (CashCutRepository#search).
         Page<CashCut> page = cashCutRepository.search(c.tiendaId(), c.start(), c.end(), status, null, null,
-                PageRequest.of(0, c.limit(), Sort.by(Sort.Direction.DESC, "openedAt")));
+                c.pageable(Sort.by(Sort.Direction.DESC, "openedAt")));
         List<Column> columns = List.of(
                 new Column("id", "Folio", "number"),
                 new Column("cajero", "Cajero", "text"),
@@ -498,7 +508,6 @@ public class ReportCatalogService {
                 new Column("efectivo", "Ventas en efectivo", "money"),
                 new Column("diferencia", "Diferencia de caja", "money"));
         List<Map<String, Object>> rows = new ArrayList<>();
-        BigDecimal salesSum = BigDecimal.ZERO;
         for (CashCut cut : page.getContent()) {
             rows.add(row(
                     "id", cut.getId(),
@@ -510,12 +519,11 @@ public class ReportCatalogService {
                     "ventas", cut.getTotalSales(),
                     "efectivo", cut.getCashSales(),
                     "diferencia", cut.getCashDifference()));
-            salesSum = salesSum.add(cut.getTotalSales() != null ? cut.getTotalSales() : BigDecimal.ZERO);
         }
         List<Metric> metrics = List.of(
-                metric("count", "Cortes", page.getContent().size(), "count", null),
-                metric("total", "Ventas totales", salesSum, "money", null));
-        return base(c, columns, rows, (int) page.getTotalElements(), metrics, List.of());
+                metric("count", "Cortes", page.getTotalElements(), "count", null),
+                metric("total", "Ventas totales", nz(cashCutRepository.sumTotalSales(c.tiendaId(), c.start(), c.end(), status)), "money", null));
+        return paged(c, columns, rows, page, metrics, List.of());
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────────────────
@@ -536,7 +544,20 @@ public class ReportCatalogService {
                 ? List.of("Se muestran " + rows.size() + " de " + totalRows + " registros. Exporta para ver todos y sus totales exactos.")
                 : List.of();
         return new Report(null, null, "Fecha", c.from(), c.to(), CURRENCY, null, metrics, charts, columns, rows,
-                totalRows, truncated, notes);
+                totalRows, truncated, notes, 0, 0);
+    }
+
+    /**
+     * Reporte de registros paginado: en pantalla {@code rows} es una página de {@code
+     * page.getTotalElements()} (nunca "truncado": las demás páginas se piden aparte); al
+     * exportar es todo hasta {@link #EXPORT_ROWS}, con nota si el periodo tiene más.
+     */
+    private Report paged(Ctx c, List<Column> columns, List<Map<String, Object>> rows, Page<?> page,
+                          List<Metric> metrics, List<Chart> charts) {
+        int totalRows = (int) page.getTotalElements();
+        if (c.forExport()) return base(c, columns, rows, totalRows, metrics, charts);
+        return new Report(null, null, "Fecha", c.from(), c.to(), CURRENCY, null, metrics, charts, columns, rows,
+                totalRows, false, List.of(), c.page(), c.pageSize());
     }
 
     private static Map<String, Object> row(Object... kv) {

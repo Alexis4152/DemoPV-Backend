@@ -69,8 +69,10 @@ public class ReportController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String method,
             @RequestParam(required = false) String movementType,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size,
             @AuthenticationPrincipal User actor) {
-        Filters filters = new Filters(from, to, status, method, movementType);
+        Filters filters = new Filters(from, to, status, method, movementType, page, size);
         return ResponseEntity.ok(ApiResponse.ok(reportCatalogService.report(type, filters, false, actor), null));
     }
 
@@ -86,7 +88,7 @@ public class ReportController {
             @RequestParam(required = false) String method,
             @RequestParam(required = false) String movementType,
             @AuthenticationPrincipal User actor) {
-        Filters filters = new Filters(from, to, status, method, movementType);
+        Filters filters = new Filters(from, to, status, method, movementType, null, null);
         Report report = reportCatalogService.report(type, filters, true, actor);
         ExportFile file = reportCatalogExporter.export(report, format);
         return ResponseEntity.ok()
