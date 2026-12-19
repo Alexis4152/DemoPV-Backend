@@ -93,6 +93,22 @@ public interface CashCutRepository extends JpaRepository<CashCut, Long> {
            "AND c.status = com.boutique.pos.model.CashCutStatus.CLOSED AND c.closedAt > :from ORDER BY c.closedAt ASC")
     List<CashCut> findClosedByRegisterSince(@Param("registerId") Long registerId, @Param("from") LocalDateTime from);
 
+    /** Cortes que se enviaron en un reporte de fin de día. */
+    List<CashCut> findByDayReportIdOrderByClosedAtAsc(Long dayReportId);
+
+    // Cortes de antes de que se guardaran los reportes de fin de día: se agrupan por caja y día.
+    @Query("SELECT c FROM CashCut c WHERE c.cashRegister.id = :registerId AND c.dayReport IS NULL " +
+           "AND c.status = com.boutique.pos.model.CashCutStatus.CLOSED AND c.closedAt >= :from AND c.closedAt < :to " +
+           "ORDER BY c.closedAt ASC")
+    List<CashCut> findUnlinkedClosedByRegisterBetween(@Param("registerId") Long registerId,
+                                                     @Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
+
+    @Query("SELECT c FROM CashCut c WHERE c.cashRegister IS NULL AND c.tienda.id = :tiendaId AND c.dayReport IS NULL " +
+           "AND c.status = com.boutique.pos.model.CashCutStatus.CLOSED AND c.closedAt >= :from AND c.closedAt < :to " +
+           "ORDER BY c.closedAt ASC")
+    List<CashCut> findUnlinkedClosedWithoutRegisterBetween(@Param("tiendaId") Long tiendaId,
+                                                          @Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
+
     // Cortes sin caja (anteriores a las cajas) cerrados en un rango: los reporta el job por tienda.
     List<CashCut> findByCashRegisterIsNullAndStatusAndClosedAtBetween(CashCutStatus status, LocalDateTime from, LocalDateTime to);
 

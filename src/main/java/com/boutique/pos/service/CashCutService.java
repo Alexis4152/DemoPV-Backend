@@ -14,6 +14,7 @@ import com.boutique.pos.model.ApartadoStatus;
 import com.boutique.pos.model.CashCountMethod;
 import com.boutique.pos.model.CashCut;
 import com.boutique.pos.model.CashCutStatus;
+import com.boutique.pos.model.CashDayReport;
 import com.boutique.pos.model.CashMovement;
 import com.boutique.pos.model.CashRegister;
 import com.boutique.pos.model.HandoverStatus;
@@ -63,9 +64,9 @@ import java.util.Optional;
  * cerrar se compara lo contado contra el efectivo esperado ({@link CashBalanceCalculator}) y
  * lo contado queda en la caja para el siguiente turno.</p>
  *
- * <p>El correo con el reporte de cierre NO se envía desde aquí: lo dispara el job una sola
- * vez al día por tienda, agrupando todos los cortes cerrados ese día (ver {@link
- * CashCutReportNotifier}).</p>
+ * <p>Un cierre normal (traspaso) no manda correo. El reporte de fin de día de la caja sale
+ * con su "Corte de fin de día" ({@link #endOfDay}) o con el job nocturno (ver {@link
+ * CashDayCloseService} y {@link CashDayReportService}).</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -82,7 +83,6 @@ public class CashCutService {
     private final CashBalanceCalculator calculator;
     private final ShortageRepository shortageRepository;
     private final CashDayCloseService dayCloseService;
-    private final CashCutReportNotifier reportNotifier;
     private final CashMovementService movementService;
     private final SaleRepository saleRepository;
     private final ApartadoRepository apartadoRepository;
@@ -517,10 +517,6 @@ public class CashCutService {
 
     // ── Cierre ────────────────────────────────────────────────────────────────────
 
-    // El aviso por correo NO se manda aquí: solo lo dispara el job programado
-    // (CashCutAutoCloseJob), que junta en un solo reporte por tienda TODOS los
-    // cortes del día — los cerrados a mano en cualquier momento y los que él mismo
-    // cierra al llegar la hora configurada.
     /**
      * Cierra un corte con arqueo: {@code countedAmount} es el efectivo que hay de verdad en
      * la caja, y queda en ella para el siguiente turno. Si no cuadra con el esperado, la nota
@@ -542,7 +538,8 @@ public class CashCutService {
         if (closed.getCashRegister() != null) {
             dayCloseService.finishDay(closed.getCashRegister().getId());
         } else {
-            reportNotifier.notify(List.of(closed)); // corte anterior a las cajas: solo su reporte
+            // corte anterior a las cajas: solo su reporte
+            dayCloseService.reportWithoutRegister(List.of(closed), CashDayReport.Trigger.MANUAL);
         }
         return closed;
     }

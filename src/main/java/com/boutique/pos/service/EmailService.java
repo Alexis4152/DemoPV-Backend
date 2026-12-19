@@ -147,24 +147,19 @@ public class EmailService {
         }
     }
 
-    // Un solo correo por tienda con el reporte en Excel de todos los cortes que se
-    // acaban de cerrar (a mano o por el job automático), sin importar cuántos cajeros.
     /**
-     * Envía por correo el reporte Excel de cierre de caja de una tienda a un destinatario
-     * (típicamente un administrador de esa tienda). El Excel ya viene generado por
-     * {@link CashCutReportExcelService} y agrupa todos los cortes cerrados del periodo.
+     * Envía el reporte de fin de día (un Excel con los cortes) a UN destinatario. A diferencia
+     * de los demás correos, es SÍNCRONO y avisa si falla: {@code CashDayReportService} guarda
+     * el resultado para reintentar cada 5 min o para que un admin lo reenvíe.
      *
-     * @param tienda tienda a la que corresponde el reporte
-     * @param cutCount cantidad de cortes incluidos en el reporte, solo para el texto del correo
-     * @param excelBytes contenido del archivo .xlsx ya generado
-     * @param toEmail correo del destinatario (administrador de la tienda)
+     * @param registerName nombre de la caja; null para los cortes sin caja (anteriores a las cajas)
+     * @throws IllegalStateException si el envío de correo está deshabilitado o falla el envío
      */
-    @Async
-    public void sendCashCutReportEmail(Tienda tienda, int cutCount, byte[] excelBytes, String toEmail) {
+    public void sendCashDayReport(Tienda tienda, String registerName, int cutCount, byte[] excelBytes,
+                                  String fileName, String toEmail) {
         MailConfig cfg = mailConfigService.getEntity();
         if (!Boolean.TRUE.equals(cfg.getEnabled())) {
-            log.info("Envío de correo deshabilitado (mail_config.enabled=false); se omite el reporte de cierre de {}", tienda.getName());
-            return;
+            throw new IllegalStateException("El envío de correo está deshabilitado en la configuración de correo");
         }
         try {
             JavaMailSender sender = buildSender(cfg);
@@ -172,18 +167,24 @@ public class EmailService {
             MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
             applySenderAndReplyTo(helper, cfg, tienda);
             helper.setTo(toEmail);
-            helper.setSubject("Reporte de cierre de caja — " + tienda.getName());
-            helper.setText(
-                    "Se cerraron " + cutCount + " corte(s) de caja en " + tienda.getName() + ".\n\n" +
-                    "Adjuntamos el reporte detallado en Excel."
-            );
-            helper.addAttachment("cierre-caja-" + tienda.getId() + ".xlsx",
-                    new org.springframework.core.io.ByteArrayResource(excelBytes));
-
+            if (registerName != null) {
+                helper.setSubject("Corte de fin de día — " + registerName + " · " + tienda.getName());
+                helper.setText(
+                        "Se hizo el corte de fin de día de " + registerName + " en " + tienda.getName() + ".\n" +
+                        "Incluye " + cutCount + " corte(s) del día (traspasos y corte final).\n\n" +
+                        "Adjuntamos el reporte detallado en Excel.");
+            } else {
+                helper.setSubject("Reporte de cierre de caja — " + tienda.getName());
+                helper.setText(
+                        "Se cerraron " + cutCount + " corte(s) de caja en " + tienda.getName() + ".\n\n" +
+                        "Adjuntamos el reporte detallado en Excel.");
+            }
+            helper.addAttachment(fileName, new org.springframework.core.io.ByteArrayResource(excelBytes));
             sender.send(message);
-            log.info("Reporte de cierre de caja de {} ({} corte(s)) enviado a {}", tienda.getName(), cutCount, toEmail);
+            log.info("Fin de día de {} / {} ({} corte(s)) enviado a {}", tienda.getName(), registerName, cutCount, toEmail);
         } catch (MessagingException | RuntimeException e) {
-            log.error("No se pudo enviar el reporte de cierre de {} a {}: {}", tienda.getName(), toEmail, e.getMessage());
+            log.error("No se pudo enviar el fin de día de {} / {} a {}: {}", tienda.getName(), registerName, toEmail, e.getMessage());
+            throw new IllegalStateException(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(), e);
         }
     }
 
@@ -253,40 +254,6 @@ public class EmailService {
             log.info("Aviso de {} de {} / {} enviado a {}", kind, tienda.getName(), registerName, toEmail);
         } catch (MessagingException | RuntimeException e) {
             log.error("No se pudo enviar el aviso de {} de {} / {} a {}: {}", kind, tienda.getName(), registerName, toEmail, e.getMessage());
-        }
-    }
-
-    /**
-     * Envía el reporte de fin de día de UNA caja (un correo, un Excel con sus cortes del día).
-     *
-     * @param registerName nombre de la caja, para el asunto y el texto del correo
-     */
-    @Async
-    public void sendCashRegisterDayReportEmail(Tienda tienda, String registerName, int cutCount, byte[] excelBytes, String toEmail) {
-        MailConfig cfg = mailConfigService.getEntity();
-        if (!Boolean.TRUE.equals(cfg.getEnabled())) {
-            log.info("Envío de correo deshabilitado (mail_config.enabled=false); se omite el fin de día de {} / {}", tienda.getName(), registerName);
-            return;
-        }
-        try {
-            JavaMailSender sender = buildSender(cfg);
-            MimeMessage message = sender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
-            applySenderAndReplyTo(helper, cfg, tienda);
-            helper.setTo(toEmail);
-            helper.setSubject("Corte de fin de día — " + registerName + " · " + tienda.getName());
-            helper.setText(
-                    "Se hizo el corte de fin de día de " + registerName + " en " + tienda.getName() + ".\n" +
-                    "Incluye " + cutCount + " corte(s) del día (traspasos y corte final).\n\n" +
-                    "Adjuntamos el reporte detallado en Excel."
-            );
-            String safeName = registerName.replaceAll("[^A-Za-z0-9_-]+", "-");
-            helper.addAttachment("fin-de-dia-" + safeName + "-" + java.time.LocalDate.now() + ".xlsx",
-                    new org.springframework.core.io.ByteArrayResource(excelBytes));
-            sender.send(message);
-            log.info("Fin de día de {} / {} ({} corte(s)) enviado a {}", tienda.getName(), registerName, cutCount, toEmail);
-        } catch (MessagingException | RuntimeException e) {
-            log.error("No se pudo enviar el fin de día de {} / {} a {}: {}", tienda.getName(), registerName, toEmail, e.getMessage());
         }
     }
 

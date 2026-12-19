@@ -13,10 +13,13 @@ import com.boutique.pos.dto.CashCutSummary;
 import com.boutique.pos.dto.PageResponse;
 import com.boutique.pos.model.CashCut;
 import com.boutique.pos.model.CashCutStatus;
+import com.boutique.pos.model.CashDayReport;
+import com.boutique.pos.model.CashDayReportStatus;
 import com.boutique.pos.model.CashMovement;
 import com.boutique.pos.model.HandoverStatus;
 import com.boutique.pos.model.User;
 import com.boutique.pos.service.CashCutService;
+import com.boutique.pos.service.CashDayReportService;
 import com.boutique.pos.service.CashMovementService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -58,6 +61,7 @@ public class CashCutController {
 
     private final CashCutService cashCutService;
     private final CashMovementService cashMovementService;
+    private final CashDayReportService dayReportService;
 
     // tabla/historial de cortes: solo ADMIN (de su propia tienda) o SUPER_ADMIN (todas)
     /**
@@ -231,6 +235,36 @@ public class CashCutController {
                                                           @Valid @RequestBody CashCutCloseRequest req,
                                                           @AuthenticationPrincipal User actor) {
         return ResponseEntity.ok(ApiResponse.ok(cashCutService.endOfDay(id, req, actor), "Corte de fin de día realizado"));
+    }
+
+    /**
+     * Descarga el Excel del reporte de fin de día en el que va este corte (el mismo que se
+     * manda por correo). Para el historial de cortes del admin.
+     */
+    @GetMapping("/{id}/day-report.xlsx")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'SUPERVISOR')")
+    public ResponseEntity<byte[]> dayReportExcel(@PathVariable Long id, @AuthenticationPrincipal User actor) {
+        CashDayReportService.ExcelFile file = dayReportService.excelFor(cashCutService.findById(id, actor));
+        return ResponseEntity.ok()
+                .header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                .header("Content-Disposition", "attachment; filename=\"" + file.fileName() + "\"")
+                .header("Access-Control-Expose-Headers", "Content-Disposition")
+                .body(file.content());
+    }
+
+    /**
+     * Reenvía por correo el reporte de fin de día en el que va este corte, a todos los
+     * destinatarios de la tienda (aunque ya se hubiera enviado). Responde con el estado en
+     * que quedó el reporte.
+     */
+    @PostMapping("/{id}/day-report/resend")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'SUPERVISOR')")
+    public ResponseEntity<ApiResponse<CashDayReport>> resendDayReport(@PathVariable Long id, @AuthenticationPrincipal User actor) {
+        CashDayReport report = dayReportService.resendFor(cashCutService.findById(id, actor));
+        String msg = report.getStatus() == CashDayReportStatus.SENT
+                ? "Reporte de fin de día reenviado"
+                : "No se pudo enviar el reporte: " + report.getLastError();
+        return ResponseEntity.ok(ApiResponse.ok(report, msg));
     }
 
     /** Cierre forzado por un administrador, indicando cómo se contó el efectivo. */

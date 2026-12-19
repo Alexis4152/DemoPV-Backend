@@ -26,7 +26,7 @@ import java.util.stream.Stream;
 // cada vez que se cierra uno o más cortes (a mano o por el job automático).
 /**
  * Genera el reporte Excel (.xlsx, vía Apache POI) del cierre de caja diario de una
- * tienda, consumido por {@link CashCutReportNotifier} para adjuntarlo al correo que
+ * tienda, consumido por {@link CashDayReportService} para adjuntarlo al correo que
  * reciben los administradores.
  *
  * <p>El libro tiene cinco hojas (la primera explica cómo se calcula el Resumen):</p>
