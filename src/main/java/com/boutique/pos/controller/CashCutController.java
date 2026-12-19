@@ -242,7 +242,9 @@ public class CashCutController {
      * manda por correo). Para el historial de cortes del admin.
      */
     @GetMapping("/{id}/day-report.xlsx")
-    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'SUPERVISOR')")
+    // Sin ADMIN: el Excel trae los ingresos del día (dato sensible del dueño). El ADMIN sí
+    // puede reenviarlo (le llega a los destinatarios configurados, no a él).
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'SUPERVISOR')")
     public ResponseEntity<byte[]> dayReportExcel(@PathVariable Long id, @AuthenticationPrincipal User actor) {
         CashDayReportService.ExcelFile file = dayReportService.excelFor(cashCutService.findById(id, actor));
         return ResponseEntity.ok()

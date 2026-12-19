@@ -191,6 +191,7 @@ public class CashDayReportService {
         if (error == null) {
             report.setStatus(CashDayReportStatus.SENT);
             report.setSentAt(now);
+            if (manual) report.setResentAt(now); // el historial lo muestra como "Reenviado"
         } else if (report.getRetryUntil() == null || now.isAfter(report.getRetryUntil())) {
             // Fuera de la ventana de reintentos: un reenvío manual fallido no reactiva los automáticos.
             report.setStatus(CashDayReportStatus.FAILED);

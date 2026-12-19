@@ -60,6 +60,9 @@ public class CashDayReport {
 
     private LocalDateTime sentAt;
 
+    /** Último reenvío manual desde el historial que salió bien; null si nunca se reenvió. */
+    private LocalDateTime resentAt;
+
     /** Destinatarios a los que ya les llegó, separados por coma (para no duplicarles al reintentar). */
     @Column(columnDefinition = "TEXT")
     private String sentTo;

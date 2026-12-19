@@ -25,10 +25,14 @@ CREATE TABLE IF NOT EXISTS cash_day_reports (
     last_attempt_at  TIMESTAMP(6),
     retry_until      TIMESTAMP(6),
     sent_at          TIMESTAMP(6),
+    resent_at        TIMESTAMP(6),
     sent_to          TEXT,
     last_error       TEXT,
     created_at       TIMESTAMP(6)
 );
+
+-- Para bases donde la tabla ya se creó sin esta columna.
+ALTER TABLE cash_day_reports ADD COLUMN IF NOT EXISTS resent_at TIMESTAMP(6);
 
 -- El job de reintentos busca los PENDING cada 5 min.
 CREATE INDEX IF NOT EXISTS idx_cash_day_reports_status ON cash_day_reports (status);
