@@ -3,6 +3,7 @@ package com.boutique.pos.service;
 import com.boutique.pos.dto.TiendaRequest;
 import com.boutique.pos.model.Tienda;
 import com.boutique.pos.model.User;
+import com.boutique.pos.repository.CashCutScheduleRepository;
 import com.boutique.pos.repository.TiendaRepository;
 import com.boutique.pos.security.TenantScope;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +31,7 @@ public class TiendaService {
     private final TiendaRepository tiendaRepository;
     private final RoleService roleService;
     private final TenantScope tenantScope;
+    private final CashCutScheduleRepository cashCutScheduleRepository;
 
     /**
      * Lista las tiendas visibles para el actor: todas (SUPER_ADMIN) o solo las que tenga
@@ -119,6 +121,12 @@ public class TiendaService {
         t.setIsActive(true);
         t.setCreatedBy(actor);
         if (tenantScope.isSupervisor(actor)) t.setSupervisor(actor);
+        // Nace con la hora de cierre automático global, si estaba habilitada (como antes de
+        // que fuera por tienda); el SUPER_ADMIN la puede cambiar o quitar en "Datos de la tienda".
+        cashCutScheduleRepository.findById(1L).filter(s -> Boolean.TRUE.equals(s.getEnabled())).ifPresent(s -> {
+            t.setCashCloseTime(s.timeText());
+            t.setLastCashCloseAt(java.time.LocalDateTime.now());
+        });
         Tienda saved = tiendaRepository.save(t);
         roleService.seedDefaultRolesForTienda(saved);
         return saved;
@@ -177,6 +185,34 @@ public class TiendaService {
         t.setDeletedBy(actor);
         t.setDeletedAt(java.time.LocalDateTime.now());
         tiendaRepository.save(t);
+    }
+
+    /**
+     * Cambia la hora del cierre automático de caja de una tienda (solo SUPER_ADMIN, lo
+     * valida el controller). {@code time} null o vacío = la tienda deja de tener cierre
+     * automático.
+     *
+     * <p>Al cambiarla, la tienda queda como "ya corrió ahora": el siguiente cierre es en la
+     * próxima vez que llegue la hora nueva, nunca en ese momento. Así poner una hora que ya
+     * pasó (p. ej. las 9:30 a las 10:00) no cierra de golpe los cortes de quien está cobrando.</p>
+     *
+     * @throws IllegalArgumentException si la hora no es "HH:mm" o la tienda no existe
+     */
+    @Transactional
+    public Tienda updateCashClose(Long id, String time, User actor) {
+        String value = time == null || time.isBlank() ? null : time.trim();
+        if (value != null && !CashCloseSchedule.isValidTime(value)) {
+            throw new IllegalArgumentException("La hora de cierre debe tener el formato HH:mm (00:00 a 23:59)");
+        }
+        Tienda tienda = tiendaRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Tienda no encontrada: " + id));
+        if (!java.util.Objects.equals(tienda.getCashCloseTime(), value)) {
+            tienda.setCashCloseTime(value);
+            tienda.setLastCashCloseAt(java.time.LocalDateTime.now());
+            tienda.setUpdatedBy(actor);
+            tiendaRepository.save(tienda);
+        }
+        return tienda;
     }
 
     // El color de marca lo puede cambiar SUPER_ADMIN/SUPERVISOR (sobre las suyas) o el

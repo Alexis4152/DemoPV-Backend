@@ -1,6 +1,7 @@
 package com.boutique.pos.controller;
 
 import com.boutique.pos.dto.ApiResponse;
+import com.boutique.pos.dto.TiendaCashCloseRequest;
 import com.boutique.pos.dto.TiendaInfoRequest;
 import com.boutique.pos.dto.TiendaPurgeRequest;
 import com.boutique.pos.dto.TiendaRequest;
@@ -140,6 +141,25 @@ public class TiendaController {
     ) {
         tiendaPurgeService.purge(id, req.getConfirmedName(), actor);
         return ResponseEntity.ok(ApiResponse.ok(null, "Tienda borrada permanentemente"));
+    }
+
+    /**
+     * Hora del cierre automático de caja de una tienda ("HH:mm"; vacío = sin cierre
+     * automático). Exclusivo de SUPER_ADMIN: sobreescribe el {@code @PreAuthorize} de la clase.
+     *
+     * @param id    identificador de la tienda
+     * @param req   hora nueva
+     * @param actor usuario autenticado; debe ser SUPER_ADMIN
+     */
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PutMapping("/{id}/cash-close")
+    public ResponseEntity<ApiResponse<Tienda>> updateCashClose(
+            @PathVariable Long id,
+            @Valid @RequestBody TiendaCashCloseRequest req,
+            @AuthenticationPrincipal User actor
+    ) {
+        return ResponseEntity.ok(ApiResponse.ok(tiendaService.updateCashClose(id, req.getTime(), actor),
+                "Hora de cierre actualizada"));
     }
 
     // El ADMIN de una tienda también puede cambiar SU propio color de marca —
